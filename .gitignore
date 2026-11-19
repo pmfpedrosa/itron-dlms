@@ -1,0 +1,11 @@
+.venv/
+.ha-venv/
+.python/
+.uv-cache/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+local*.json
+local*.md

@@ -1,0 +1,272 @@
+"""Read-only DLMS/COSEM over TCP using Gurux protocol encoding and decoding.
+
+No raw frames or passwords are logged. Sessions are opened per scan/poll and
+closed in finally blocks. A thread lock also protects calls after cancellation
+of their awaiting HA task: executor work may still be running at that point.
+"""
+
+from contextlib import contextmanager
+import socket
+import threading
+import time
+
+from gurux_dlms import GXByteBuffer, GXDLMSClient, GXDLMSException, GXReplyData
+from gurux_dlms.enums import Authentication, InterfaceType, ObjectType
+
+from .model import MeterSettings, scalar_value
+
+# A gateway may expose several physical meters while allowing only one session.
+# Share the lock across config flows, reconfiguration and all runtime clients.
+_ENDPOINT_LOCKS = {}
+
+
+class MeterError(Exception):
+    """A connection, protocol or meter error."""
+
+
+class MeterAuthenticationError(MeterError):
+    """The meter rejected association/authentication."""
+
+
+class Session:
+    """A single blocking session, used only in executor workers."""
+
+    def __init__(self, settings: MeterSettings, deadline: float):
+        self.settings = settings
+        self.deadline = deadline
+        self.sock = None
+        self.pending = bytearray()
+        server = (GXDLMSClient.getServerAddress(settings.logical_server, settings.physical_server,
+                                               settings.server_address_size)
+                  if settings.interface == "HDLC" else settings.logical_server)
+        password = (bytes.fromhex(settings.password) if settings.password_hex
+                    else settings.password.encode("ascii"))
+        self.client = GXDLMSClient(
+            settings.logical_name_referencing, settings.client_address, server,
+            Authentication[settings.authentication], bytearray(password), InterfaceType[settings.interface],
+        )
+        self.client.serverAddressSize = settings.server_address_size
+        self.client.hdlcSettings.maxInfoTX = settings.hdlc_max_info
+        self.client.hdlcSettings.maxInfoRX = settings.hdlc_max_info
+        self.client.hdlcSettings.windowSizeTX = settings.hdlc_window
+        self.client.hdlcSettings.windowSizeRX = settings.hdlc_window
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Meter operation deadline exceeded")
+        return min(self.settings.timeout, remaining)
+
+    def connect(self):
+        self.sock = socket.create_connection((self.settings.host.strip(), self.settings.port), self.remaining())
+        request = self.client.snrmRequest()
+        if request:
+            reply = self.exchange(request)
+            self.client.parseUAResponse(reply.data)
+        reply = self.exchange(self.client.aarqRequest())
+        try:
+            self.client.parseAareResponse(reply.data)
+        except GXDLMSException as err:
+            raise MeterAuthenticationError("Association rejected; check authentication and addressing") from err
+
+    def close(self):
+        if self.sock:
+            try:
+                # Best effort disconnect; never spend another reply timeout on cleanup.
+                self.sock.settimeout(0.2)
+                request = self.client.disconnectRequest()
+                if request:
+                    self.sock.sendall(request)
+            except Exception:
+                pass
+            finally:
+                self.sock.close()
+                self.sock = None
+
+    def _receive_frame(self):
+        while True:
+            if self.settings.interface == "WRAPPER":
+                if len(self.pending) >= 8:
+                    if self.pending[:2] != b"\x00\x01":
+                        raise MeterError("Invalid DLMS wrapper header")
+                    size = 8 + int.from_bytes(self.pending[6:8], "big")
+                    if len(self.pending) >= size:
+                        frame = self.pending[:size]
+                        del self.pending[:size]
+                        return frame
+            else:
+                if self.pending and self.pending[0] != 0x7E:
+                    raise MeterError("Expected an HDLC frame; check gateway transport mode")
+                # Adjacent flags are legal idle flags.
+                while len(self.pending) > 1 and self.pending[:2] == b"\x7e\x7e":
+                    del self.pending[0]
+                if len(self.pending) >= 3:
+                    if self.pending[1] & 0xF0 != 0xA0:
+                        raise MeterError("Invalid HDLC frame format")
+                    size = 2 + ((self.pending[1] & 7) << 8 | self.pending[2])
+                    if size < 9:
+                        raise MeterError("Invalid HDLC frame length")
+                    if len(self.pending) >= size:
+                        frame = self.pending[:size]
+                        if frame[-1] != 0x7E:
+                            raise MeterError("Invalid HDLC closing flag")
+                        del self.pending[:size]
+                        return frame
+            self.sock.settimeout(self.remaining())
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("Gateway closed the connection")
+            self.pending.extend(chunk)
+            if len(self.pending) > 131072:
+                raise MeterError("Response buffer limit exceeded")
+
+    def _packet(self, request, reply):
+        self.sock.settimeout(self.remaining())
+        if request:
+            self.sock.sendall(request)
+        notify = GXReplyData()
+        for _ in range(8192):
+            incoming = GXByteBuffer(self._receive_frame())
+            if self.client.getData(incoming, reply, notify):
+                if reply.error:
+                    raise GXDLMSException(reply.error)
+                return
+        raise MeterError("Too many unsolicited frames")
+
+    def exchange(self, requests):
+        reply = GXReplyData()
+        if not requests:
+            return reply
+        frames = requests if isinstance(requests, list) else [requests]
+        for request in frames:
+            reply.clear()
+            self._packet(request, reply)
+            blocks = 0
+            while reply.isMoreData():
+                blocks += 1
+                if blocks > 8192 or reply.data.size > 8 * 1024 * 1024:
+                    raise MeterError("DLMS block transfer limit exceeded")
+                request = None if reply.isStreaming() else self.client.receiverReady(reply)
+                self._packet(request, reply)
+        return reply
+
+    def read(self, obj, attribute):
+        return self.exchange(self.client.read(obj, attribute)).value
+
+
+@contextmanager
+def open_session(settings, deadline):
+    session = Session(settings, deadline)
+    try:
+        session.connect()
+        yield session
+    finally:
+        session.close()
+
+
+def access_info(obj, attribute, access_v3=False):
+    if access_v3:
+        access = int(obj.getAccess3(attribute))
+        return access, bool(access & 1)
+    access = int(obj.getAccess(attribute))
+    return access, access in (1, 3, 4, 6)
+
+
+class MeterClient:
+    def __init__(self, settings):
+        self.settings = settings
+        endpoint = (settings.host.strip().lower(), settings.port)
+        self._lock = _ENDPOINT_LOCKS.setdefault(endpoint, threading.Lock())
+
+    def _run(self, operation, budget):
+        with self._lock:
+            deadline = time.monotonic() + budget
+            for attempt in range(self.settings.retries + 1):
+                try:
+                    with open_session(self.settings, deadline) as session:
+                        return operation(session)
+                except (OSError, TimeoutError) as err:
+                    if attempt == self.settings.retries or time.monotonic() >= deadline:
+                        raise MeterError("Meter connection timed out or failed") from err
+                except MeterError:
+                    raise
+                except Exception as err:
+                    # Do not include library exception strings: some contain wire data.
+                    raise MeterError("DLMS request failed; check device settings and access rights") from err
+
+    def discover(self):
+        return self._run(self._discover, 600)
+
+    @staticmethod
+    def _discover(session):
+        reply = session.exchange(session.client.getObjectsRequest())
+        objects = session.client.parseObjects(reply.data, False, False)
+        access_v3 = any(obj.objectType == ObjectType.ASSOCIATION_LOGICAL_NAME and obj.version >= 3
+                        for obj in objects)
+        catalog = []
+        for obj in objects:
+            class_id = int(obj.objectType)
+            base = {"obis": obj.logicalName, "class_id": class_id, "version": obj.version,
+                    "short_name": obj.shortName, "description": obj.description or "",
+                    "type": getattr(obj.objectType, "name", str(class_id))}
+            try:
+                names = obj.getNames()
+                count = obj.getAttributeCount()
+            except (AttributeError, NotImplementedError, ValueError):
+                names, count = (), 0
+            base["attributes"] = [
+                {"index": i, "name": str(names[i - 1]) if len(names) >= i else str(i),
+                 "access": access_info(obj, i, access_v3)[0],
+                 "readable": access_info(obj, i, access_v3)[1]}
+                for i in range(1, count + 1)
+            ]
+            base["readings"] = []
+            # Scalar data/register values only; no profile buffers or method calls.
+            indexes = {1: (2,), 3: (2,), 4: (2,), 5: (2, 3)}.get(class_id, ())
+            readable = [i for i in indexes if access_info(obj, i, access_v3)[1]]
+            scaler, unit, metadata_error = None, None, None
+            if readable and class_id in (3, 4, 5):
+                try:
+                    attribute = 4 if class_id == 5 else 3
+                    value = session.read(obj, attribute)
+                    if not isinstance(value, (list, tuple)) or len(value) != 2:
+                        raise ValueError("Invalid scaler/unit structure")
+                    scaler = 10 ** int(value[0])
+                    unit = int(value[1])
+                except GXDLMSException:
+                    metadata_error = "scaler_access_denied"
+            for attribute in readable:
+                base["readings"].append({
+                    "key": f"{class_id}:{obj.logicalName}:{attribute}",
+                    "attribute": attribute, "scaler": scaler, "unit": unit,
+                    "metadata_error": metadata_error,
+                    "attribute_name": (("Last average" if attribute == 3 else "Current average")
+                                       if class_id == 5 else "Value"),
+                })
+            catalog.append(base)
+        return catalog
+
+    def poll(self, rows):
+        if not rows:
+            return {}
+
+        def read_selected(session):
+            values = {}
+            for row in rows:
+                obj = GXDLMSClient.createObject(ObjectType(row["class_id"]))
+                obj.logicalName, obj.shortName, obj.version = row["obis"], row["short_name"], row["version"]
+                try:
+                    value = scalar_value(session.read(obj, row["attribute"]), row)
+                    values[row["key"]] = {"value": value, "error": None}
+                except GXDLMSException as err:
+                    values[row["key"]] = {"value": None, "error": f"access_error_{err.errorCode}"}
+                except ValueError as err:
+                    values[row["key"]] = {"value": None, "error": str(err)}
+            return values
+
+        return self._run(read_selected, 120)
+
+
+def reading_rows(catalog):
+    return [{**{k: v for k, v in obj.items() if k not in ("attributes", "readings")}, **reading}
+            for obj in catalog for reading in obj["readings"]]

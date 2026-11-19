@@ -1,0 +1,16 @@
+{
+  "domain": "itron_dlms",
+  "name": "Itron DLMS",
+  "version": "0.1.0",
+  "config_flow": true,
+  "documentation": "https://github.com/pmfpedrosa/itron-dlms",
+  "codeowners": [
+    "@pmfpedrosa"
+  ],
+  "iot_class": "local_polling",
+  "integration_type": "device",
+  "requirements": [
+    "gurux-dlms==1.0.204"
+  ],
+  "issue_tracker": "https://github.com/pmfpedrosa/itron-dlms/issues"
+}
