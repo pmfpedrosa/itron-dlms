@@ -9,3 +9,5 @@ dist/
 *.egg-info/
 local*.json
 local*.md
+*.pcap
+*.pcapng

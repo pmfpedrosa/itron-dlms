@@ -1,31 +1,53 @@
-# Validation — 19 November 2026
+# Validation — 0.2.0
 
-Result: **45 automated tests passed**. Static checks and Python compilation passed.
+Result: **77 automated tests passed**. Static checks passed.
 
-Runtime used: Windows, Python 3.14.10, Home Assistant 2026.11.2, Gurux DLMS 1.0.204.
-The 35 standalone tests also passed on Python 3.12.14.
+Runtime: Windows, Python 3.14.10, Home Assistant 2026.11.2, Gurux DLMS 1.0.204.
 
-The Home Assistant tests use the real configuration-flow, options-flow, coordinator,
-sensor and diagnostics classes. Home Assistant service boundaries and the meter are
-mocked for those tests; they do not boot a complete Home Assistant installation.
-The network test exchanges fragmented DLMS Wrapper replies over a real localhost TCP
-connection and decodes them using Gurux. HDLC framing, address composition, stream
-assembly, block continuation, access modes, scaling, retry cleanup and mutual exclusion
-have separate tests.
+## SL7000 capture verification
 
-The target gateway was not reachable from the development workspace.
-No successful association or register reading from the physical SL7000 is claimed.
-Advanced device settings may need adjustment to match the working Gurux configuration.
+The supplied private AceVision capture was decoded offline. TCP retransmissions were
+deduplicated and segmented HDLC application replies were reassembled in memory. The
+seven captured Profile Generic buffers were decoded by the real Gurux library and
+passed through the new grouped discovery and polling code.
 
-First live acceptance check:
+- 102 usable readings were discovered, including 46 instantaneous measurement entries.
+- Unused placeholders were excluded.
+- All 102 readings were scaled successfully using their returned scaler/unit fields.
+- Polling all selected readings performed exactly seven buffer reads, one per container.
+- The longest captured grouped reply occupied nine HDLC frames.
+- Neither the capture, its authentication data, meter identifiers nor its measured values
+  are included in the repository or release archive. Regression snapshots use synthetic data.
 
-1. Install the ZIP's component on Home Assistant and restart.
-2. Add Itron DLMS with your meter's connection settings; close Gurux for this test.
-3. Confirm discovery completes and compare the diagnostics association view with Gurux.
-4. Select a known energy register and a power/voltage register if available.
-5. Compare scaled values and units with Gurux across at least two polling cycles.
-6. Interrupt gateway connectivity and confirm unavailability followed by recovery.
-7. Add a second meter and verify separate devices/readings and independent configuration.
+This verifies the captured layouts and decoding, not live connection establishment or
+the presence of these containers on every SL7000 firmware. The grouped mode probes only
+the documented seven addresses; it is not an exhaustive proprietary-object scan.
 
-One test-run warning comes from Home Assistant's HTTP application's use of aiohttp
-inheritance; it is unrelated to this integration.
+## Automated coverage
+
+The tests cover both original association-view and grouped modes, setup and reconfiguration,
+variable selection, per-meter coordinators and unique entities, group read deduplication,
+column reordering, missing or ambiguous readings, changed metadata, null/non-finite values,
+tariff fields, access-denied groups, credential redaction and shared-gateway serialization.
+Existing config entries without a mode continue using association-view discovery.
+
+A synthetic peer uses real Gurux HDLC frame generation and response decoding to test
+segmented grouped replies, fragmented TCP input and receiver-ready requests. A separate
+localhost TCP test verifies Wrapper response decoding. Home Assistant flow, options,
+coordinator, sensor and diagnostics classes are real; service/meter boundaries are mocked.
+The tests do not boot a complete Home Assistant installation.
+
+## Live acceptance
+
+1. Update through HACS and restart Home Assistant.
+2. Keep a working newer meter in Association view mode and confirm its entities update.
+3. Reconfigure an affected meter to SL7000 grouped reads, matching its AceVision reader
+   credentials and addressing. Close AceVision/Gurux if the gateway allows one client.
+4. Select known power, voltage/current, power-factor and energy readings.
+5. Compare values and units with AceVision across at least two polling cycles. Verify
+   whether voltage/current readings need installation-specific CT/PT factors.
+6. Interrupt gateway connectivity and verify unavailability followed by recovery.
+7. Confirm a second meter has independent configuration, entities and readings.
+
+Home Assistant emits an aiohttp-inheritance deprecation warning during tests; it is
+unrelated to this integration.

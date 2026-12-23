@@ -27,6 +27,11 @@ def connection_schema(values):
             field = vol.In(["HDLC", "WRAPPER"])
         elif key == "authentication":
             field = vol.In(["NONE", "LOW"])
+        elif key == "discovery_mode":
+            field = selector.SelectSelector(selector.SelectSelectorConfig(options=[
+                {"value": "association", "label": "Association view (existing / newer meters)"},
+                {"value": "sl7000_grouped", "label": "SL7000 grouped reads (AceVision style)"},
+            ], mode=selector.SelectSelectorMode.DROPDOWN))
         elif key == "server_address_size":
             field = vol.In([0, 2, 4])
         elif isinstance(DEFAULTS[key], bool):
@@ -46,8 +51,9 @@ def register_schema(catalog, selected):
     for row in reading_rows(catalog):
         unit = UNITS.get(row.get("unit"), (None, None))[0] or ""
         warning = " [scaler unavailable]" if row.get("metadata_error") else ""
+        source = f" · group {row['container_obis']}" if row.get("container_obis") else ""
         label = (f"{row['obis']} · {row['description'] or row['type']} · "
-                 f"{row['attribute_name']} ({row['attribute']}) {unit}{warning}")
+                 f"{row['attribute_name']} ({row['attribute']}) {unit}{warning}{source}")
         options.append({"value": row["key"], "label": label})
     allowed = {item["value"] for item in options}
     return vol.Schema({

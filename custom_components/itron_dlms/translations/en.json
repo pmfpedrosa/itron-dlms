@@ -4,7 +4,7 @@
     "step": {
       "connection": {
         "title": "Connect a DLMS meter",
-        "description": "Enter this meter's gateway address and password. The example IP must be replaced. SL7000 End Customer normally uses LOW authentication. HDLC runs directly over TCP through the gateway; no serial handshake is sent. Use Reconfigure later to change settings.",
+        "description": "Enter this meter's gateway address, credentials and discovery mode. Replace the example IP. Existing/newer meters use Association view. SL7000 grouped reads use the meter's AceVision reader settings; the inspected capture uses client 3, LOW authentication, Logical Name referencing and 4-byte HDLC addressing. Mode selection does not change those settings automatically.",
         "data": {
           "name": "Meter name",
           "host": "Gateway IP address or hostname",
@@ -22,24 +22,25 @@
           "retries": "Connection retries",
           "poll_interval": "Polling interval (seconds, minimum 10)",
           "hdlc_max_info": "HDLC maximum information length",
-          "hdlc_window": "HDLC window size"
+          "hdlc_window": "HDLC window size",
+          "discovery_mode": "Discovery mode"
         }
       },
       "registers": {
         "title": "Select readings to poll",
-        "description": "Found {count} COSEM objects and {readings} selectable readings. Search by OBIS code or description. Only selected readings become sensors. You may leave the selection empty. Full object and attribute details are included in Download diagnostics. Registers with unavailable scalers remain unavailable to avoid publishing incorrect values.",
+        "description": "Checked {count} source objects and found {readings} selectable readings. Search by OBIS code or description. Only selected readings become sensors. You may leave the selection empty. Download diagnostics includes the discovered objects or grouped-buffer results. Registers with unavailable scalers remain unavailable to avoid publishing incorrect values.",
         "data": {
           "selected": "Readings"
         }
       }
     },
     "progress": {
-      "discovering": "Connecting and reading the association view and register units. Large meters can take several minutes."
+      "discovering": "Connecting and discovering variables using the selected mode. Large meters can take several minutes."
     },
     "error": {
-      "cannot_connect": "Could not complete discovery. Check the network, gateway mode, addresses and Gurux advanced settings. Close Gurux if the gateway permits only one client.",
+      "cannot_connect": "Could not complete discovery or no supported groups returned variables. Check the discovery mode, network, reader credentials, addresses and HDLC settings. Close AceVision/Gurux if the gateway permits only one client.",
       "invalid_auth": "The meter rejected the association. Check authentication, password and client/server addresses.",
-      "invalid_settings": "Check the connection settings and numeric ranges. ASCII passwords must contain ASCII characters; hexadecimal passwords must contain complete byte pairs.",
+      "invalid_settings": "Check the connection settings and numeric ranges. Grouped reads require Logical Name referencing. ASCII passwords must contain ASCII characters; hexadecimal passwords must contain complete byte pairs.",
       "already_configured": "This endpoint and server address are already configured.",
       "invalid_selection": "Select readings from the discovered list."
     },
@@ -53,13 +54,13 @@
       "init": {
         "title": "Manage meter readings",
         "menu_options": {
-          "registers": "Select readings from the cached association view",
-          "rediscover": "Read the association view again"
+          "registers": "Select variables from cached discovery",
+          "rediscover": "Rediscover variables"
         }
       },
       "registers": {
         "title": "Select readings to poll",
-        "description": "Found {count} COSEM objects and {readings} selectable readings. Search by OBIS or description. Deselecting removes the sensor entity; historical statistics are not deliberately deleted. Use Reconfigure from the integration menu to change the connection or polling interval.",
+        "description": "Cached sources: {count}. Selectable readings: {readings}. Search by OBIS or description. Deselecting removes the sensor entity; historical statistics are not deliberately deleted. Use Reconfigure from the integration menu to change discovery mode, connection settings or polling interval.",
         "data": {
           "selected": "Readings"
         }
@@ -70,7 +71,7 @@
       }
     },
     "progress": {
-      "discovering": "Reading the association view and register units. Polling for this meter waits until discovery finishes."
+      "discovering": "Discovering variables using this meter's configured mode. Polling for this meter waits until discovery finishes."
     },
     "error": {
       "cannot_connect": "Discovery failed. Check network connectivity, gateway transport mode and meter settings.",

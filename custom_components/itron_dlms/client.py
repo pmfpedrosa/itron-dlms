@@ -14,6 +14,7 @@ from gurux_dlms import GXByteBuffer, GXDLMSClient, GXDLMSException, GXReplyData
 from gurux_dlms.enums import Authentication, InterfaceType, ObjectType
 
 from .model import MeterSettings, scalar_value
+from .sl7000 import GROUPS, GroupDecodeError, decode_group
 
 # A gateway may expose several physical meters while allowing only one session.
 # Share the lock across config flows, reconfiguration and all runtime clients.
@@ -195,7 +196,32 @@ class MeterClient:
                     raise MeterError("DLMS request failed; check device settings and access rights") from err
 
     def discover(self):
-        return self._run(self._discover, 600)
+        operation = self._discover_grouped if self.settings.discovery_mode == "sl7000_grouped" else self._discover
+        return self._run(operation, 600)
+
+    @staticmethod
+    def _discover_grouped(session):
+        catalog = []
+        for container, description in GROUPS.items():
+            obj = GXDLMSClient.createObject(ObjectType.PROFILE_GENERIC)
+            obj.logicalName = container
+            base = {"obis": container, "class_id": 7, "version": 0, "short_name": 0,
+                    "description": description, "type": "SL7000_GROUP", "readings": [],
+                    "attributes": [{"index": 2, "name": "Buffer", "access": None,
+                                    "readable": False}], "discovery_error": None}
+            try:
+                readings = decode_group(session.read(obj, 2), container)
+                # Cache definitions, never the meter's instantaneous values.
+                base["readings"] = [{k: v for k, v in row.items() if k != "raw"} for row in readings]
+                base["attributes"][0]["readable"] = True
+            except GXDLMSException as err:
+                base["discovery_error"] = f"access_error_{err.errorCode}"
+            except GroupDecodeError as err:
+                base["discovery_error"] = str(err)
+            catalog.append(base)
+        if not any(group["readings"] for group in catalog):
+            raise MeterError("No supported SL7000 measurement groups could be read")
+        return catalog
 
     @staticmethod
     def _discover(session):
@@ -252,7 +278,11 @@ class MeterClient:
 
         def read_selected(session):
             values = {}
+            grouped = {}
             for row in rows:
+                if row.get("source") == "sl7000_grouped":
+                    grouped.setdefault(row["container_obis"], []).append(row)
+                    continue
                 obj = GXDLMSClient.createObject(ObjectType(row["class_id"]))
                 obj.logicalName, obj.shortName, obj.version = row["obis"], row["short_name"], row["version"]
                 try:
@@ -262,6 +292,29 @@ class MeterClient:
                     values[row["key"]] = {"value": None, "error": f"access_error_{err.errorCode}"}
                 except ValueError as err:
                     values[row["key"]] = {"value": None, "error": str(err)}
+            for container, selected in grouped.items():
+                obj = GXDLMSClient.createObject(ObjectType.PROFILE_GENERIC)
+                obj.logicalName = container
+                try:
+                    decoded = {item["key"]: item for item in decode_group(session.read(obj, 2), container)}
+                except (GXDLMSException, GroupDecodeError) as err:
+                    error = (f"access_error_{err.errorCode}" if isinstance(err, GXDLMSException) else str(err))
+                    for row in selected:
+                        values[row["key"]] = {"value": None, "error": error}
+                    continue
+                for row in selected:
+                    current = decoded.get(row["key"])
+                    error, value = None, None
+                    if current is None:
+                        error = "measurement_missing_rediscover"
+                    elif current["unit"] != row.get("unit") or current["scaler"] != row.get("scaler"):
+                        error = "metadata_changed_rediscover"
+                    else:
+                        try:
+                            value = scalar_value(current["raw"], row)
+                        except ValueError as err:
+                            error = str(err)
+                    values[row["key"]] = {"value": value, "error": error}
             return values
 
         return self._run(read_selected, 120)

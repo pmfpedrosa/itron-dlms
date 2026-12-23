@@ -2,8 +2,9 @@
 
 Custom integration for reading one or more DLMS/COSEM energy meters over TCP, including
 Itron/Actaris SL7000 meters behind a transparent Sparklet Ethernet gateway. No MQTT,
-broker or add-on is required. Version 0.1.0 is an initial implementation; physical-meter
-compatibility must be confirmed on your network.
+broker or add-on is required. Both standard association-view discovery and an AceVision-style
+SL7000 grouped-read mode are supported. Grouped decoding was verified offline against a
+supplied SL7000 capture; live compatibility must be confirmed on your network.
 
 ## Install with HACS
 
@@ -57,6 +58,7 @@ documentation example and must be replaced. No meter credentials are bundled.
 | Reply timeout / retries | 5 seconds / 3 retries |
 | Polling | 60 seconds |
 | HDLC max information / window | 128 / 1 (chosen defaults) |
+| Discovery mode | Association view |
 
 The password field is initially empty. Enter the password separately for every meter.
 It is stored in Home Assistant's
@@ -73,6 +75,34 @@ configuration is attempted.
 
 ## Discovery and selection
 
+Each meter has its own **Discovery mode**, selected in its connection settings:
+
+- **Association view (existing / newer meters)** keeps the original discovery and polling.
+  Existing installations default to this mode and retain their selected sensors.
+- **SL7000 grouped reads (AceVision style)** reads a fixed set of seven known SL7000
+  snapshot containers, then lists the individual variables actually returned by that meter.
+  It does not depend on a complete association view. This is intended for older meters
+  where standard discovery exposes very few readings.
+
+### Enable grouped reads on an existing meter
+
+1. Update **Itron DLMS** in HACS and restart Home Assistant.
+2. Open **Settings → Devices & services → Itron DLMS**, find the affected meter and choose
+   **Reconfigure** from its menu.
+3. Set **Discovery mode** to **SL7000 grouped reads (AceVision style)**.
+4. Match that meter's AceVision reader credentials and addresses. The inspected capture uses
+   **client 3**, **LOW authentication**, **Logical Name referencing**, and **4-byte HDLC server
+   addressing**. Its server address decomposes to logical **1**, physical **17**; these are
+   examples from one meter, not defaults guaranteed for every installation. Enter the
+   actual Sparklet IP and meter password. Selecting a mode does not silently change other settings.
+5. Submit, wait for the groups to be read, select the desired variables and save.
+
+Mode changes use different source identifiers: select the new grouped readings during
+reconfiguration. Existing association-view sensors are not automatically mapped to grouped
+sensors, because the two sources need not have identical meanings or availability.
+
+### Association-view mode
+
 Setup reads the association view using the configured credentials. Access is limited to
 what that association advertises. All returned objects, descriptions and exposed attribute
 access rights are cached. Gurux supplies standard OBIS descriptions where possible;
@@ -86,9 +116,8 @@ The selection list includes readable value attributes from:
 - Demand register (class 5), current average (2) and last average (3).
 
 Other objects remain visible in the **Download diagnostics** JSON export but are not
-selectable as sensors in this version. Profile Generic buffers, clock objects, event
-tables and arbitrary structured attributes need separate presentation and are not
-polled. Data objects returning structures are marked unavailable rather than flattened
+selectable as sensors in association-view mode. Clock objects, event tables and arbitrary
+structured attributes are not polled. Data objects returning structures are marked unavailable rather than flattened
 or converted to a misleading sensor value. Binary Data values are shown as hexadecimal.
 
 Discovery reads register scaler/unit metadata, not every register's current value.
@@ -96,6 +125,42 @@ An advertised-readable value can still be rejected by the meter at polling time.
 If scaler metadata is denied, the register remains selectable with a warning, but numeric
 readings are unavailable until a successful rediscovery provides that metadata. No unit
 or scale is guessed. Rediscover after changing meter programming or access permissions.
+
+### SL7000 grouped-read mode
+
+The seven supported containers are COSEM Profile Generic objects (class 7), attribute 2:
+
+| Container OBIS | Measurement group |
+| --- | --- |
+| `255.255.98.133.2.255` | Energy totals |
+| `255.255.98.133.1.255` | Tariff energy |
+| `1.1.98.128.3.255` | Active, reactive and apparent power |
+| `1.1.98.128.5.255` | Power factors |
+| `1.1.98.128.4.255` | Phase currents and voltages |
+| `1.1.98.128.2.255` | Neutral current and voltage |
+| `1.1.98.128.1.255` | Phase angles |
+
+Each supported snapshot row contains columns with an OBIS code, raw value, scaler exponent
+and unit. Discovery decodes those columns into selectable sensors. Tariff columns may carry
+two extra fields, which are not exposed. Unused-channel placeholders and ambiguous duplicate
+OBIS entries are excluded. History tables with multiple rows or unknown layouts are rejected.
+
+Unavailable or unsupported groups do not hide other successfully decoded groups. If none
+can be read, setup fails without saving an empty discovery. Diagnostics records the outcome
+for each group. This discovers the variables inside these known containers; it does not
+claim to discover every proprietary container or every firmware's variable set.
+
+Polling reads only containers needed by the selected sensors, once each per meter per cycle.
+Values are matched by OBIS within their source container, so column reordering does not swap
+sensor readings. A missing variable, ambiguous duplicate or changed scaler/unit is marked
+unavailable; use **Configure → Rediscover variables** after programming changes. No values
+from an earlier poll are retained as if they were current. Standard transport/protocol failures
+still make the whole meter unavailable until a successful retry.
+
+Scalers and units come from each returned measurement. Power-factor values use their
+reported fractional scale. CT/PT factors are not inferred: some installations expose
+secondary current/voltage values while power/energy are already primary values. Compare
+with AceVision before relying on installation-specific readings.
 
 Open **Configure** to change the selected readings or repeat discovery. Open the integration
 entry's menu and choose **Reconfigure** to change the connection settings or polling interval.
@@ -121,7 +186,7 @@ resets, clock changes or control-method calls.
 
 Raw numeric values are scaled once using the meter's scaler. Known units receive native
 Home Assistant units/device classes. Standard cumulative import/export active-energy
-registers (OBIS `1.*.1.8.*.*` and `1.*.2.8.*.*`, class 3/4) receive `total_increasing` and
+registers (OBIS `1.*.1.8.*.*` and `1.*.2.8.*.*`, class 3/4 or supported grouped values) receive `total_increasing` and
 are eligible for Home Assistant's Energy dashboard. Demand/net/interval readings are not
 automatically treated as cumulative energy. Verify units and values against Gurux before
 relying on statistics; CT/PT or installation-specific factors are not invented or applied.
@@ -135,9 +200,11 @@ relying on statistics; CT/PT or installation-specific factors are not invented o
   HLS, ciphering and invocation-counter management are not implemented.
 - Use **Download diagnostics** for the complete cached association view, including object
   class, version, short name, attributes, advertised access and selectable readings.
-  Password and host are redacted; meter OBIS descriptions remain present.
+  In grouped mode this exports the probed groups, decoded variable definitions and discovery
+  errors. Password and host are redacted; meter OBIS descriptions remain present.
 - Register attributes include `obis`, `cosem_class`, `attribute`, `scaler`, `dlms_unit` and
-  `read_error`. A denied attribute can coexist with working readings from the same meter.
+  `read_error`. Grouped sensors also expose `container_obis` and `read_mode`. A denied
+  attribute or grouped buffer can coexist with working readings from the same meter.
 
 ## Development and validation
 

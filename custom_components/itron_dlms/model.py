@@ -25,6 +25,7 @@ class MeterSettings:
     poll_interval: int
     hdlc_max_info: int
     hdlc_window: int
+    discovery_mode: str = "association"
 
     @classmethod
     def from_dict(cls, values):
@@ -38,6 +39,10 @@ class MeterSettings:
             raise ValueError("Name and host are required")
         if self.interface not in ("HDLC", "WRAPPER") or self.authentication not in ("NONE", "LOW"):
             raise ValueError("Unsupported interface or authentication")
+        if self.discovery_mode not in ("association", "sl7000_grouped"):
+            raise ValueError("Unsupported discovery mode")
+        if self.discovery_mode == "sl7000_grouped" and not self.logical_name_referencing:
+            raise ValueError("SL7000 grouped reads require logical name referencing")
         for value, minimum, maximum in (
             (self.port, 1, 65535), (self.client_address, 1, 127),
             (self.logical_server, 0, 16383), (self.physical_server, 0, 16383),
@@ -79,11 +84,15 @@ def sensor_metadata(row):
     # Only standard cumulative active-energy register OBIS patterns are eligible
     # for the Energy dashboard. Demand/interval/net registers must not be totals.
     parts = row["obis"].split(".")
+    grouped = row.get("source") == "sl7000_grouped"
+    if (grouped and len(parts) == 6 and parts[2] in ("13", "33", "53", "73")
+            and parts[3] == "7" and row.get("unit") == 255):
+        return None, "power_factor", "measurement"
     cumulative = (len(parts) == 6 and parts[0] == "1" and parts[2] in ("1", "2")
-                  and parts[3] == "8" and row["class_id"] in (3, 4)
+                  and parts[3] == "8" and (row["class_id"] in (3, 4) or grouped)
                   and row["attribute"] == 2 and device_class == "energy")
     state_class = "total_increasing" if cumulative else (
-        "measurement" if unit and row["class_id"] in (3, 4, 5) else None
+        "measurement" if unit and (row["class_id"] in (3, 4, 5) or grouped) else None
     )
     return unit, device_class, state_class
 
@@ -98,7 +107,7 @@ def scalar_value(value, row):
         return "on" if value else "off"
     if isinstance(value, (int, float)):
         scaler = row.get("scaler")
-        if row["class_id"] in (3, 4, 5) and scaler is None:
+        if (row["class_id"] in (3, 4, 5) or row.get("source") == "sl7000_grouped") and scaler is None:
             raise ValueError("scaler_unavailable")
         number = value * scaler if scaler is not None else value
         if not math.isfinite(number):

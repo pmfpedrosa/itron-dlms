@@ -45,6 +45,10 @@ class MeterSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         reading = (self.coordinator.data or {}).get(self.row["key"], {})
-        return {"obis": self.row["obis"], "cosem_class": self.row["class_id"],
+        attributes = {"obis": self.row["obis"], "cosem_class": self.row["class_id"],
                 "attribute": self.row["attribute"], "scaler": self.row.get("scaler"),
                 "dlms_unit": self.row.get("unit"), "read_error": reading.get("error")}
+        if self.row.get("source") == "sl7000_grouped":
+            attributes["container_obis"] = self.row["container_obis"]
+            attributes["read_mode"] = "sl7000_grouped"
+        return attributes

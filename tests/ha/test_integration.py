@@ -188,3 +188,51 @@ async def test_diagnostics_redacts_password_and_host(hass):
     assert result["settings"]["password"] == "**REDACTED**"
     assert result["settings"]["host"] == "**REDACTED**"
     assert result["association_view"] == CATALOG
+
+
+async def test_grouped_mode_configuration_and_variable_selection(hass):
+    from custom_components.itron_dlms.client import MeterClient, reading_rows
+
+    fake = MagicMock()
+    fake.read.return_value = [[[bytes([1, 1, 1, 7, 0, 255]), 123450, [-1, 27]]]]
+    catalog = MeterClient._discover_grouped(fake)
+    rows = reading_rows(catalog)
+    setup = flow(hass)
+    settings = {**DEFAULTS, "discovery_mode": "sl7000_grouped", "client_address": 3,
+                "server_address_size": 4, "physical_server": 17}
+    with patch("custom_components.itron_dlms.config_flow.MeterClient.discover", return_value=catalog):
+        await setup.async_step_connection(settings)
+        await setup._scan_task
+        await setup.async_step_discover()
+    selection = await setup.async_step_registers()
+    assert selection["description_placeholders"]["readings"] == "7"
+    chosen = rows[0]["key"]
+    result = await setup.async_step_registers({"selected": [chosen]})
+    assert result["data"]["discovery_mode"] == "sl7000_grouped"
+    assert result["data"]["client_address"] == 3
+    assert result["options"]["selected"] == [chosen]
+
+
+async def test_two_meters_with_different_modes_keep_separate_data_and_sensor_ids(hass):
+    from custom_components.itron_dlms.client import MeterClient, reading_rows
+
+    first = entry("new-meter", host="192.0.2.1")
+    second = entry("older-meter", host="192.0.2.2", discovery_mode="sl7000_grouped")
+    fake = MagicMock()
+    fake.read.return_value = [[[bytes([1, 1, 1, 7, 0, 255]), 1000, [-1, 27]]]]
+    catalog = MeterClient._discover_grouped(fake)
+    grouped_key = reading_rows(catalog)[0]["key"]
+    second.options = {"catalog": catalog, "selected": [grouped_key]}
+    first_client = SimpleNamespace(settings=MeterSettings.from_dict(first.data),
+                                   poll=MagicMock(return_value={KEY: {"value": 100, "error": None}}))
+    second_client = SimpleNamespace(settings=MeterSettings.from_dict(second.data),
+                                    poll=MagicMock(return_value={grouped_key: {"value": 200, "error": None}}))
+    c1, c2 = MeterCoordinator(hass, first, first_client), MeterCoordinator(hass, second, second_client)
+    c1.data, c2.data = await asyncio.gather(c1._async_update_data(), c2._async_update_data())
+    s1, s2 = MeterSensor(c1, c1.rows[0]), MeterSensor(c2, c2.rows[0])
+    assert s1.unique_id != s2.unique_id
+    assert s1.device_info["identifiers"] != s2.device_info["identifiers"]
+    assert s1.native_value == 100
+    assert s2.native_value == 200
+    assert s2.extra_state_attributes["read_mode"] == "sl7000_grouped"
+    assert s2.extra_state_attributes["container_obis"] in grouped_key

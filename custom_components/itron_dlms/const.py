@@ -20,4 +20,5 @@ DEFAULTS = {
     "poll_interval": 60,
     "hdlc_max_info": 128,
     "hdlc_window": 1,
+    "discovery_mode": "association",
 }
