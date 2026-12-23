@@ -11,7 +11,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er, selector
 
-from .client import MeterAuthenticationError, MeterClient, MeterError, reading_rows
+from .client import MeterAuthenticationError, MeterClient, MeterError, MeterHandshakeError, reading_rows
 from .const import DEFAULTS, DOMAIN
 from .model import MeterSettings, UNITS
 
@@ -78,6 +78,8 @@ class DiscoveryFlow:
             self._scan_error = None
         except MeterAuthenticationError:
             self._scan_error = "invalid_auth"
+        except MeterHandshakeError as err:
+            self._scan_error = "association_failed" if err.phase == "association" else "hdlc_failed"
         except MeterError:
             self._scan_error = "cannot_connect"
 

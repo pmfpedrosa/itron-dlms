@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1
+
+- Match AceVision's public legacy association parameters in SL7000 grouped HDLC mode.
+- Send explicit HDLC limits and separate TX/RX windows; receive seven-frame bursts.
+- Use normal-priority grouped requests and adopt the server's negotiated PDU limit.
+- Handle the final-bit transition after receiver-ready without disabling Gurux's
+  sequence, address or CRC checks.
+- Distinguish HDLC handshake failures from incomplete DLMS associations during setup.
+- Keep association-view and Wrapper negotiation unchanged.
+
+The failed HA capture completed the HDLC link but received no AARE. The successful
+AceVision capture used the same addresses and credentials with different public
+negotiation parameters. The fix is verified offline; live meter acceptance is pending.
+
 ## 0.2.0
 
 - Add an optional SL7000 grouped-read mode using AceVision-style Profile Generic buffers.

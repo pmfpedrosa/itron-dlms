@@ -128,6 +128,14 @@ or scale is guessed. Rediscover after changing meter programming or access permi
 
 ### SL7000 grouped-read mode
 
+Since **0.2.1**, grouped mode over HDLC also reproduces the legacy AceVision
+connection proposal: explicit link parameters, a receive window of seven frames,
+normal-priority requests and the captured application conformance/PDU proposal.
+The server's returned PDU size is used after association. The configured HDLC window
+sets the transmit window in this mode; the compatibility receive window is seven.
+Association-view mode and Wrapper transport keep their original negotiation.
+The compatibility handling retains Gurux's address, sequence and CRC validation.
+
 The seven supported containers are COSEM Profile Generic objects (class 7), attribute 2:
 
 | Container OBIS | Measurement group |
@@ -193,6 +201,10 @@ relying on statistics; CT/PT or installation-specific factors are not invented o
 
 ## Troubleshooting
 
+- If 0.2.0 completes the HDLC link but setup fails before any variable reads,
+  update to **0.2.1**. Capture comparison found different association proposals
+  between AceVision and the original grouped implementation. Setup now distinguishes
+  HDLC negotiation failure from a DLMS association that did not complete.
 - Confirm Home Assistant itself can reach the meter's gateway IP and TCP port.
 - Compare HDLC versus Wrapper, client address, logical/physical server and address size
   with the working Gurux configuration. TCP alone does not imply Wrapper framing.

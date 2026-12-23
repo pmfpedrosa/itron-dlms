@@ -1,8 +1,32 @@
-# Validation — 0.2.0
+# Validation — 0.2.1
 
-Result: **77 automated tests passed**. Static checks passed.
+Result: **88 automated tests passed**. Static checks passed.
 
 Runtime: Windows, Python 3.14.10, Home Assistant 2026.11.2, Gurux DLMS 1.0.204.
+
+## Legacy handshake correction
+
+Comparison of the successful AceVision capture and the failed Home Assistant setup
+capture confirmed matching addresses and authentication values in memory. In the failed
+exchange the meter acknowledged HDLC but did not send an AARE. The successful exchange
+used explicit HDLC parameters, asymmetric TX/RX windows and different public initiate
+parameters. Grouped HDLC mode now reproduces that successful negotiation proposal.
+
+The generated SNRM and AARQ frames were compared in memory with the recorded successful
+requests and matched byte for byte. Recorded server replies were replayed through the real
+Session.connect/read path, including the identification reads preceding the groups in that
+capture. All seven groups and 102 usable readings decoded successfully, with Gurux's address,
+sequence and CRC checks active. The server-selected PDU limit was used after association.
+
+A synthetic peer additionally exercises a complete handshake, negotiated PDU limits,
+seven-frame windows, receiver-ready continuation and the final-bit transition after RR.
+Bad CRCs and incorrect sequence numbers are still rejected. Standard association-view
+and Wrapper negotiation retain their previous settings. Setup now reports whether HDLC
+or the following DLMS association failed; retries preserve this stage information.
+
+The packet captures, authentication data and measured values remain private and excluded
+from both Git and release archives. Public regression fixtures use synthetic data only.
+No live meter connection is claimed by this offline replay.
 
 ## SL7000 capture verification
 

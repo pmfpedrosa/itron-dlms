@@ -104,6 +104,19 @@ async def test_failed_auth_returns_to_connection_form(hass):
     assert result["errors"]["base"] == "invalid_auth"
 
 
+@pytest.mark.parametrize("phase,error", [("hdlc", "hdlc_failed"), ("association", "association_failed")])
+async def test_setup_reports_handshake_stage(hass, phase, error):
+    from custom_components.itron_dlms.client import MeterHandshakeError
+
+    setup = flow(hass)
+    with patch("custom_components.itron_dlms.config_flow.MeterClient.discover",
+               side_effect=MeterHandshakeError(phase)):
+        await setup.async_step_connection(dict(DEFAULTS))
+        await setup._scan_task
+        assert (await setup.async_step_discover())["step_id"] == "connection"
+    assert (await setup.async_step_connection())["errors"]["base"] == error
+
+
 async def test_invalid_selection_never_creates_entity(hass):
     setup = flow(hass)
     await discover(setup)

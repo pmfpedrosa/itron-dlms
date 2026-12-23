@@ -40,6 +40,8 @@
     "error": {
       "cannot_connect": "Could not complete discovery or no supported groups returned variables. Check the discovery mode, network, reader credentials, addresses and HDLC settings. Close AceVision/Gurux if the gateway permits only one client.",
       "invalid_auth": "The meter rejected the association. Check authentication, password and client/server addresses.",
+      "hdlc_failed": "The gateway connected, but the meter did not complete HDLC link negotiation. Check client/server addresses, address size and whether AceVision/Gurux already has a session.",
+      "association_failed": "The meter completed HDLC negotiation but did not complete the DLMS association. Check reader credentials and addresses. Older SL7000 meters require the grouped-read compatibility profile. Close AceVision/Gurux and retry.",
       "invalid_settings": "Check the connection settings and numeric ranges. Grouped reads require Logical Name referencing. ASCII passwords must contain ASCII characters; hexadecimal passwords must contain complete byte pairs.",
       "already_configured": "This endpoint and server address are already configured.",
       "invalid_selection": "Select readings from the discovered list."
@@ -76,6 +78,8 @@
     "error": {
       "cannot_connect": "Discovery failed. Check network connectivity, gateway transport mode and meter settings.",
       "invalid_auth": "The meter rejected authentication. Use Reconfigure to update its connection settings.",
+      "hdlc_failed": "The meter did not complete HDLC link negotiation. Check addresses, framing and other active meter sessions.",
+      "association_failed": "HDLC connected but the DLMS association did not complete. Use Reconfigure to check reader settings and the SL7000 grouped-read mode.",
       "invalid_selection": "Select readings from the discovered list."
     }
   }

@@ -11,7 +11,8 @@ import threading
 import time
 
 from gurux_dlms import GXByteBuffer, GXDLMSClient, GXDLMSException, GXReplyData
-from gurux_dlms.enums import Authentication, InterfaceType, ObjectType
+from gurux_dlms.GXDLMS import GXDLMS
+from gurux_dlms.enums import Authentication, Command, Conformance, InterfaceType, ObjectType, Priority
 
 from .model import MeterSettings, scalar_value
 from .sl7000 import GROUPS, GroupDecodeError, decode_group
@@ -27,6 +28,14 @@ class MeterError(Exception):
 
 class MeterAuthenticationError(MeterError):
     """The meter rejected association/authentication."""
+
+
+class MeterHandshakeError(MeterError):
+    """A failed transport exchange during a known handshake phase."""
+
+    def __init__(self, phase):
+        super().__init__(f"Meter did not complete {phase} negotiation")
+        self.phase = phase
 
 
 class Session:
@@ -51,6 +60,34 @@ class Session:
         self.client.hdlcSettings.maxInfoRX = settings.hdlc_max_info
         self.client.hdlcSettings.windowSizeTX = settings.hdlc_window
         self.client.hdlcSettings.windowSizeRX = settings.hdlc_window
+        self.legacy_hdlc = settings.discovery_mode == "sl7000_grouped" and settings.interface == "HDLC"
+        if self.legacy_hdlc:
+            # AceVision's successful legacy SL7000 association proposes the wire
+            # bit string 1C 1E 7D. Gurux represents conformance in reversed bit order.
+            self.client.proposedConformance = Conformance(0xBE7838)
+            # This legacy profile advertises 0000, then uses the server's AARE PDU
+            # limit. Do not apply this interoperability setting to standard mode.
+            self.client.maxReceivePDUSize = 0
+            self.client.priority = Priority.NORMAL
+            self.client.hdlcSettings.windowSizeRX = 7
+
+    def _snrm_request(self):
+        request = self.client.snrmRequest()  # Initialize Gurux's link/session state.
+        if not self.legacy_hdlc:
+            return request
+        # Gurux omits default-valued parameters. Older SL7000 firmware expects the
+        # full parameter group, including explicit 128-byte lengths and TX window 1.
+        hdlc = self.client.hdlcSettings
+        parameters = bytearray(b"\x81\x80\x00")
+        for tag, value in ((5, hdlc.maxInfoTX), (6, hdlc.maxInfoRX)):
+            width = max(1, (value.bit_length() + 7) // 8)
+            parameters.extend((tag, width))
+            parameters.extend(value.to_bytes(width, "big"))
+        for tag, value in ((7, hdlc.windowSizeTX), (8, hdlc.windowSizeRX)):
+            parameters.extend((tag, 4))
+            parameters.extend(value.to_bytes(4, "big"))
+        parameters[2] = len(parameters) - 3
+        return GXDLMS.getHdlcFrame(self.client.settings, Command.SNRM, GXByteBuffer(parameters))
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -60,11 +97,17 @@ class Session:
 
     def connect(self):
         self.sock = socket.create_connection((self.settings.host.strip(), self.settings.port), self.remaining())
-        request = self.client.snrmRequest()
+        request = self._snrm_request()
         if request:
-            reply = self.exchange(request)
+            try:
+                reply = self.exchange(request)
+            except OSError as err:
+                raise MeterHandshakeError("hdlc") from err
             self.client.parseUAResponse(reply.data)
-        reply = self.exchange(self.client.aarqRequest())
+        try:
+            reply = self.exchange(self.client.aarqRequest())
+        except OSError as err:
+            raise MeterHandshakeError("association") from err
         try:
             self.client.parseAareResponse(reply.data)
         except GXDLMSException as err:
@@ -127,12 +170,54 @@ class Session:
             self.sock.sendall(request)
         notify = GXReplyData()
         for _ in range(8192):
-            incoming = GXByteBuffer(self._receive_frame())
-            if self.client.getData(incoming, reply, notify):
+            frame = self._receive_frame()
+            incoming = GXByteBuffer(frame)
+            previous = self._legacy_final_transition(frame)
+            try:
+                complete = self.client.getData(incoming, reply, notify)
+            finally:
+                # If Gurux did not accept a new sequence (e.g. address/CRC failure),
+                # restore the previous bookkeeping. Never alter incoming bytes.
+                if previous is not None and self.client.settings.receiverFrame == (previous | 0x10):
+                    self.client.settings.receiverFrame = previous
+            if complete:
                 if reply.error:
                     raise GXDLMSException(reply.error)
                 return
         raise MeterError("Too many unsolicited frames")
+
+    def _legacy_final_transition(self, frame):
+        """Handle a legal final-bit transition after RR in a multi-frame window.
+
+        Gurux 1.0.204 compares the previous P/F bit as part of the next sequence
+        after RR. The legacy meter can set F on the next I-frame after an F=0
+        I-frame. Normalize only that remembered bit, only for the exact expected
+        N(S) and unchanged N(R); Gurux still checks addresses, sequence and CRCs.
+        """
+        if not self.legacy_hdlc:
+            return None
+        state = self.client.settings
+        previous = state.receiverFrame
+        if state.hdlc.windowSizeRX <= 1 or not state.senderFrame & 1 or previous & 0x10:
+            return None
+        position = 3
+        for _ in range(2):
+            for _ in range(4):
+                if position >= len(frame) - 3:
+                    return None
+                octet = frame[position]
+                position += 1
+                if octet & 1:
+                    break
+            else:
+                return None
+        if position >= len(frame) - 3:
+            return None
+        expected = (previous & 0xE0) | ((previous + 2) & 0x0E) | 0x10
+        if frame[position] != expected:
+            return None
+        state.receiverFrame = previous | 0x10
+        return previous
 
     def exchange(self, requests):
         reply = GXReplyData()
@@ -186,8 +271,10 @@ class MeterClient:
                 try:
                     with open_session(self.settings, deadline) as session:
                         return operation(session)
-                except (OSError, TimeoutError) as err:
+                except (OSError, MeterHandshakeError) as err:
                     if attempt == self.settings.retries or time.monotonic() >= deadline:
+                        if isinstance(err, MeterHandshakeError):
+                            raise
                         raise MeterError("Meter connection timed out or failed") from err
                 except MeterError:
                     raise
